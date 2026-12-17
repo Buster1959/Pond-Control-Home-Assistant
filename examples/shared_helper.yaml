@@ -1,0 +1,5 @@
+input_datetime:
+  last_action_run:
+    name: Last action run
+    has_date: true
+    has_time: true

@@ -1,0 +1,56 @@
+sensor:
+  # Nexus Cleaner
+  - platform: rest
+    name: Nexus Running
+    resource: !secret pond_nexus_status_url
+    value_template: "{{ value_json.running }}"
+    scan_interval: 5
+
+  - platform: rest
+    name: Nexus Current Step
+    resource: !secret pond_nexus_status_url
+    value_template: "{{ value_json.step if value_json.step else 'Normal filtration' }}"
+    scan_interval: 5
+
+  - platform: rest
+    name: Nexus Last Run
+    resource: !secret pond_nexus_status_url
+    value_template: "{{ value_json.last_run }}"
+    scan_interval: 30
+
+  - platform: rest
+    name: Nexus Next Run
+    resource: !secret pond_nexus_status_url
+    value_template: "{{ value_json.next_run }}"
+    scan_interval: 30
+
+  - platform: rest
+    name: Nexus Alarm
+    resource: !secret pond_nexus_alarm_url
+    value_template: "{{ value_json.alarm }}"
+    scan_interval: 30
+
+rest_command:
+  nexus_run:
+    url: !secret pond_nexus_run_url
+    method: POST
+  nexus_cancel:
+    url: !secret pond_nexus_cancel_url
+    method: POST
+  nexus_scheduler_pi:
+    url: !secret pond_nexus_scheduler_pi_url
+    method: POST
+  nexus_scheduler_ha:
+    url: !secret pond_nexus_scheduler_ha_url
+    method: POST
+
+
+script:
+  nexus_start_clean:
+    alias: Nexus Start Clean
+    sequence:
+      - event: pond_control_nexus_clean_requested
+  nexus_stop_clean:
+    alias: Nexus Stop Clean
+    sequence:
+      - service: rest_command.nexus_cancel

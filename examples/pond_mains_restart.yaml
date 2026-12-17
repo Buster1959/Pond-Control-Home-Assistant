@@ -1,0 +1,14 @@
+automation:
+  - id: '1787489979944'
+    alias: "\U0001F41F Pond Mains - Start After HA Restart"
+    description: Turns pond mains on 19 minutes after Home Assistant starts
+    triggers:
+    - trigger: homeassistant
+      event: start
+    actions:
+    - delay:
+        minutes: 19
+    - action: switch.turn_on
+      target:
+        entity_id: switch.pond_mains
+    mode: single

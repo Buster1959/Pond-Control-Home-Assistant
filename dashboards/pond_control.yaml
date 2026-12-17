@@ -1,0 +1,145 @@
+title: Pond Control
+views:
+  - title: What's happening
+    path: overview
+    cards:
+      - type: vertical-stack
+        cards:
+          - type: markdown
+            title: Pond lighting
+            content: >-
+              **{{ 'Automatic' if is_state('automation.pond_lights', 'on') else 'Manual' }}** –
+              {{ 'Relay unavailable – check the light switch before enabling.' if not has_value('switch.pond_lights_unassigned') else 'Relay ' ~ states('switch.pond_lights_unassigned') }}
+          - type: conditional
+            conditions:
+              - condition: state
+                entity: switch.pond_lights_unassigned
+                state:
+                  - 'on'
+                  - 'off'
+            card:
+              type: entities
+              show_header_toggle: false
+              entities:
+                - entity: switch.pond_lights_unassigned
+                  name: Pond lights
+                  icon: mdi:spotlight-beam
+      - type: entities
+        title: Water and filtration
+        show_header_toggle: false
+        entities:
+          - entity: sensor.pond_mains_air_temperature
+            name: Filter water temperature
+          - sensor.pond_control_water_reading
+          - sensor.season
+          - entity: switch.pond_mains
+            name: Pond mains
+            type: simple-entity
+          - entity: sensor.pond_mains_electric_consumption_w
+            name: Pond Power Consumption
+          - entity: binary_sensor.pond_pond_filter_rpi
+            name: Pond filter Pi
+          - entity: binary_sensor.pond_feeder_online
+            name: Feeder connection
+          - sensor.nexus_running
+          - sensor.nexus_current_step
+          - sensor.nexus_alarm
+          - sensor.nexus_last_run
+          - sensor.nexus_next_run
+      - type: entities
+        title: Equipment and plans
+        show_header_toggle: false
+        entities:
+          - entity: sensor.pond_control_pump_plan
+            name: Filter pump
+          - entity: sensor.pond_control_uv_plan
+            name: UV recommendation
+          - entity: switch.pond_double_switch_2_2_2_3
+            name: UV actual state
+            type: simple-entity
+          - entity: sensor.pond_control_waterfall_plan
+            name: Waterfall recommendation
+          - entity: switch.pond_waterfall
+            name: Waterfall actual state
+            type: simple-entity
+          - entity: sensor.pond_control_air_plan
+            name: Bottom air recommendation
+          - entity: switch.pond_double_switch_2_2_3
+            name: Bottom air actual state
+            type: simple-entity
+      - type: vertical-stack
+        cards:
+          - type: history-graph
+            title: Filter water temperature
+            hours_to_show: 48
+            entities:
+              - sensor.pond_mains_air_temperature
+          - type: history-graph
+            title: Pond power – last 24 hours
+            hours_to_show: 24
+            entities:
+              - entity: sensor.pond_mains_electric_consumption_w
+                name: Pond mains power
+      - type: markdown
+        content: >-
+          **{{ 'Automatic outputs enabled' if
+          [states('input_boolean.pond_control_live_pump'),
+          states('input_boolean.pond_control_live_uv'),
+          states('input_boolean.pond_control_live_air'),
+          states('input_boolean.pond_control_live_fall')] | select('eq', 'on') |
+          list | count else 'Observe only' }}**
+
+
+          **Evolution Aqua Varipump 20000** – 20% set manually for winter. Home
+          Assistant has no speed feedback yet.
+  - title: Settings
+    path: settings
+    cards:
+      - type: entities
+        title: Pond lighting
+        show_header_toggle: false
+        entities:
+          - entity: automation.pond_lights
+            name: Enable automatic lighting
+          - entity: input_datetime.pond_lights_morning_start
+            name: Morning start
+          - entity: input_datetime.pond_lights_evening_end
+            name: Evening end
+          - type: section
+            label: Only while home – morning until sunrise, evening from sunset
+      - type: entities
+        title: UV and aeration schedule
+        show_header_toggle: false
+        entities:
+          - input_boolean.pond_control_uv_season
+          - input_datetime.pond_control_uv_start
+          - input_datetime.pond_control_uv_end
+          - input_number.pond_control_air_warm
+          - input_number.pond_control_air_pre_dawn
+          - input_number.pond_control_air_do_on
+          - input_number.pond_control_air_do_off
+      - type: entities
+        title: Filter pump schedule and speed
+        show_header_toggle: false
+        entities:
+          - input_boolean.pond_control_heavy_feed
+          - input_datetime.pond_control_pump_start
+          - input_datetime.pond_control_pump_end
+          - input_number.pond_control_pump_cold
+          - input_number.pond_control_pump_warm
+          - input_number.pond_control_pump_low
+          - input_number.pond_control_pump_normal
+          - input_number.pond_control_pump_boost
+      - type: entities
+        title: Commissioning
+        show_header_toggle: false
+        entities:
+          - input_text.pond_control_pump_speed
+          - input_text.pond_control_uv_flow
+          - input_text.pond_control_oxygen
+          - input_number.pond_control_temp_age
+          - input_number.pond_control_uv_flow_age
+          - input_boolean.pond_control_live_pump
+          - input_boolean.pond_control_live_uv
+          - input_boolean.pond_control_live_fall
+          - input_boolean.pond_control_live_air

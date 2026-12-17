@@ -1,0 +1,539 @@
+# Pond Control manages UV, waterfall, SpinDrifter and optional pump speed.
+# Home Assistant requests Nexus cleaning; the Raspberry Pi runs the relay sequence.
+# UV, waterfall and air restore their enabled state after a restart.
+# Pump speed control remains disabled until a verified control entity is available.
+
+input_boolean:
+  pond_control_heavy_feed:
+    name: Pond Higher feeding load
+  pond_control_uv_season:
+    name: Pond UV schedule enable
+  pond_control_live_pump:
+    name: Pond Allow automatic pump speed
+    initial: false
+  pond_control_live_uv:
+    name: Pond Allow automatic UV
+  pond_control_live_air:
+    name: Pond Allow automatic bottom air
+  pond_control_live_fall:
+    name: Pond Allow automatic waterfall
+
+input_number:
+  pond_control_pump_low:
+    name: Pond Pump low speed
+    min: 1
+    max: 100
+    unit_of_measurement: '%'
+    step: 1
+    mode: box
+  pond_control_pump_normal:
+    name: Pond Pump normal speed
+    min: 1
+    max: 100
+    unit_of_measurement: '%'
+    step: 1
+    mode: box
+  pond_control_pump_boost:
+    name: Pond Pump boost speed
+    min: 1
+    max: 100
+    unit_of_measurement: '%'
+    step: 1
+    mode: box
+  pond_control_pump_cold:
+    name: Pond Pump cold-water threshold
+    min: 5
+    max: 20
+    unit_of_measurement: '°C'
+    step: 1
+    mode: box
+  pond_control_pump_warm:
+    name: Pond Pump warm-water threshold
+    min: 10
+    max: 30
+    unit_of_measurement: '°C'
+    step: 1
+    mode: box
+  pond_control_air_warm:
+    name: Pond Bottom air warm-water threshold
+    min: 15
+    max: 30
+    unit_of_measurement: '°C'
+    step: 1
+    mode: box
+  pond_control_air_pre_dawn:
+    name: Pond Bottom air hours before sunrise
+    min: 1
+    max: 8
+    unit_of_measurement: 'h'
+    step: 1
+    mode: box
+  pond_control_air_do_on:
+    name: Pond Bottom air oxygen start
+    min: 3
+    max: 9
+    unit_of_measurement: 'mg/L'
+    step: 0.1
+    mode: box
+  pond_control_air_do_off:
+    name: Pond Bottom air oxygen stop
+    min: 4
+    max: 12
+    unit_of_measurement: 'mg/L'
+    step: 0.1
+    mode: box
+  pond_control_temp_age:
+    name: Pond Maximum water reading age
+    min: 5
+    max: 180
+    unit_of_measurement: 'min'
+    step: 1
+    mode: box
+  pond_control_uv_flow_age:
+    name: Pond Maximum UV flow reading age
+    min: 1
+    max: 60
+    unit_of_measurement: 'min'
+    step: 1
+    mode: box
+
+input_datetime:
+  pond_control_nexus_start_hold_until:
+    name: Nexus cleaning start UV hold until
+    has_date: true
+    has_time: true
+  pond_control_pump_start:
+    name: Pond Pump boost start
+    has_date: false
+    has_time: true
+  pond_control_pump_end:
+    name: Pond Pump boost end
+    has_date: false
+    has_time: true
+  pond_control_uv_start:
+    name: Pond UV start
+    has_date: false
+    has_time: true
+  pond_control_uv_end:
+    name: Pond UV end
+    has_date: false
+    has_time: true
+
+input_text:
+  pond_control_pump_speed:
+    name: Pond Verified HA pump speed entity (number, %)
+    max: 120
+  pond_control_uv_flow:
+    name: Pond Verified UV circulation entity (binary sensor)
+    max: 120
+  pond_control_oxygen:
+    name: Pond Dissolved oxygen entity (sensor, mg/L)
+    max: 120
+
+# Later: add dissolved-oxygen monitoring to refine SpinDrifter demand.
+# Later: consider a 2-inch BSPP pulse flow meter (USN-HS20TA) and ESPHome for UV flow proof.
+# Measure actual winter flow and pipe outside diameter before choosing the meter.
+
+# Evaluate equipment status and schedules before acting on the relays.
+template:
+  - binary_sensor:
+      - name: Pond UV filtration ready
+        unique_id: pond_control_uv_filtration_ready
+        default_entity_id: binary_sensor.pond_control_uv_filtration_ready
+        delay_on: '00:02:00'
+        state: >-
+          {% set idle = ['false', 'off', 'idle', '0'] %}
+          {{ is_state('switch.pond_mains', 'on')
+             and is_state('binary_sensor.pond_pond_filter_rpi', 'on')
+             and states('sensor.nexus_running') | lower in idle
+             and states('sensor.nexus_alarm') | lower in idle }}
+  - sensor:
+      - name: Pond control water reading
+        unique_id: pond_control_water_reading
+        default_entity_id: sensor.pond_control_water_reading
+        state: >-
+          {% set s = states.sensor.pond_mains_air_temperature %}
+          {% set temp = s.state | float(none) if s else none %}
+          {% set fresh = s
+              and temp is not none
+              and (as_timestamp(now()) - as_timestamp(s.last_reported, 0)) < (states('input_number.pond_control_temp_age') | float(60)) * 60 %}
+          {{ 'fresh' if fresh else 'stale or unavailable' }}
+      - name: Pond control pump plan
+        unique_id: pond_control_pump_plan
+        default_entity_id: sensor.pond_control_pump_plan
+        state: >-
+          {% set s = states.sensor.pond_mains_air_temperature %}
+          {% set temp = s.state | float(none) if s else none %}
+          {% set fresh = s
+              and temp is not none
+              and (as_timestamp(now()) - as_timestamp(s.last_reported, 0)) < (states('input_number.pond_control_temp_age') | float(60)) * 60 %}
+          {% set a = states('input_datetime.pond_control_pump_start') %}
+          {% set b = states('input_datetime.pond_control_pump_end') %}
+          {% set t = now().strftime('%H:%M:%S') %}
+          {% set window = a <= t < b if a < b else (t >= a or t < b) if a > b else false %}
+          {% if states('sensor.nexus_running') | lower not in ['false', 'off', 'idle', '0'] %} Hold for cleaning or missing status
+          {% elif not is_state('switch.pond_mains', 'on') %} Hold while pond mains are off or unavailable
+          {% elif not fresh %} Normal speed: water reading unavailable
+          {% elif temp <= (states('input_number.pond_control_pump_cold') | float(10)) %} Low speed: cold water
+          {% elif window
+              and (temp >= (states('input_number.pond_control_pump_warm') | float(16))
+              or is_state('input_boolean.pond_control_heavy_feed', 'on')) %} Boost speed: scheduled demand
+          {% else %} Normal speed: baseline circulation
+          {% endif %}
+      - name: Pond control UV plan
+        unique_id: pond_control_uv_plan
+        default_entity_id: sensor.pond_control_uv_plan
+        state: >-
+          {% set a = states('input_datetime.pond_control_uv_start') %}
+          {% set b = states('input_datetime.pond_control_uv_end') %}
+          {% set t = now().strftime('%H:%M:%S') %}
+          {% set window = a <= t < b if a < b else (t >= a or t < b) if a > b else false %}
+          {% set flow = states('input_text.pond_control_uv_flow') | trim if has_value('input_text.pond_control_uv_flow') else '' %}
+          {% set flow_state = expand(flow) | first | default(none) if flow.startswith('binary_sensor.') else none %}
+          {% set idle = ['false', 'off', 'idle', '0'] %}
+          {% if not is_state('switch.pond_mains', 'on') %} Off: pond mains off or unavailable
+          {% elif not is_state('binary_sensor.pond_pond_filter_rpi', 'on') %} Off: pond Pi disconnected
+          {% elif states('sensor.nexus_running') | lower not in idle %} Off: Nexus cleaning or status unavailable
+          {% elif states('sensor.nexus_alarm') | lower not in idle %} Off: Nexus alarm or status unavailable
+          {% elif as_timestamp(states('input_datetime.pond_control_nexus_start_hold_until'), 0) > as_timestamp(now()) %} Off: preparing for Nexus cleaning
+          {% elif not is_state('input_boolean.pond_control_uv_season', 'on') %} Off: UV schedule disabled
+          {% elif not window %} Off: outside UV hours
+          {% elif not is_state('binary_sensor.pond_control_uv_filtration_ready', 'on') %} Off: waiting two minutes for filtration to settle
+          {% elif not flow %} On: scheduled with normal Nexus filtration
+          {% elif not flow_state
+              or flow_state.state != 'on'
+              or (as_timestamp(now()) - as_timestamp(flow_state.last_reported, 0)) >= (states('input_number.pond_control_uv_flow_age') | float(10)) * 60 %} Off: UV flow absent or stale
+          {% else %} On: in season with confirmed flow
+          {% endif %}
+        attributes:
+          water_path: Bottom drain to gravity-fed Nexus, then Varipump through UV to the upper pond return
+          circulation_feedback: >-
+            {{ 'External flow sensor configured' if has_value('input_text.pond_control_uv_flow') and states('input_text.pond_control_uv_flow') | trim else 'Pond mains and Nexus status only' }}
+      - name: Pond control waterfall plan
+        unique_id: pond_control_waterfall_plan
+        default_entity_id: sensor.pond_control_waterfall_plan
+        state: >-
+          {% set s = states.sensor.pond_mains_air_temperature %}
+          {% set temp = s.state | float(none) if s else none %}
+          {% set fresh = s
+              and temp is not none
+              and (as_timestamp(now()) - as_timestamp(s.last_reported, 0)) < (states('input_number.pond_control_temp_age') | float(60)) * 60 %}
+          {% set outdoor = state_attr('weather.forecast_home', 'temperature') | float(none) %}
+          {% if not fresh %} Off: water reading stale or unavailable
+          {% elif not is_state('binary_sensor.pond_pond_filter_rpi', 'on') %} Off: pond Pi unavailable
+          {% elif not is_state('alarm_control_panel.alarmo', 'disarmed') or states('zone.home') | int(0) < 1 %} Off: occupancy or alarm condition
+          {% elif not is_state('sun.sun','above_horizon')
+              or now().strftime('%H:%M') < '07:30'
+              or now().strftime('%H:%M') >= '22:00' %} Off: outside daylight or hours
+          {% elif outdoor is none or outdoor <= 1 or outdoor < temp %} Off: outdoor air too cold or unavailable
+          {% elif temp <= 10 or (temp <= 11 and not is_state('switch.pond_waterfall','on')) %} Off: pond below restart threshold
+          {% else %} On: occupied, daylight and warm enough
+          {% endif %}
+      - name: Pond control bottom air plan
+        unique_id: pond_control_air_plan
+        default_entity_id: sensor.pond_control_air_plan
+        state: >-
+          {% set s = states.sensor.pond_mains_air_temperature %}
+          {% set temp = s.state | float(none) if s else none %}
+          {% set fresh = s
+              and temp is not none
+              and (as_timestamp(now()) - as_timestamp(s.last_reported, 0)) < (states('input_number.pond_control_temp_age') | float(60)) * 60 %}
+          {% set oxygen = states('input_text.pond_control_oxygen') | trim if has_value('input_text.pond_control_oxygen') else '' %}
+          {% set os = expand(oxygen) | first | default(none) if oxygen.startswith('sensor.') else none %}
+          {% set sunrise = as_timestamp(state_attr('sun.sun','next_rising'),0) %}
+          {% set until_sunrise = sunrise - as_timestamp(now()) %}
+          {% if os
+              and os.attributes.unit_of_measurement == 'mg/L'
+              and is_number(os.state)
+              and (as_timestamp(now()) - as_timestamp(os.last_reported,0)) < (states('input_number.pond_control_temp_age') | float(60)) * 60 %}
+            {% if (states('input_number.pond_control_air_do_off') | float(7)) <= (states('input_number.pond_control_air_do_on') | float(6)) %} Hold: check oxygen thresholds
+            {% elif os.state | float <= (states('input_number.pond_control_air_do_on') | float(6))
+                or (os.state | float < (states('input_number.pond_control_air_do_off') | float(7))
+                and is_state('switch.pond_double_switch_2_2_3','on')) %} On: measured oxygen demand
+            {% else %} Off: measured oxygen adequate
+            {% endif %}
+          {% elif oxygen or not fresh %} Hold: oxygen or water reading unavailable
+          {% elif temp >= (states('input_number.pond_control_air_warm') | float(22))
+              and 0 < until_sunrise <= (states('input_number.pond_control_air_pre_dawn') | float(4)) * 3600 %} On: warm predawn oxygen risk
+          {% else %} Off: outside warm predawn window
+          {% endif %}
+
+# One automation applies the plans to the equipment enabled above.
+automation:
+  - id: pond_control_reconcile
+    alias: Pond Control - Apply enabled plans
+    mode: queued
+    triggers:
+      - trigger: time
+        at: '12:00:00'
+        id: nexus_scheduled_clean
+      - trigger: event
+        event_type: pond_control_nexus_clean_requested
+        id: nexus_manual_clean
+      - trigger: homeassistant
+        event: start
+      - trigger: time_pattern
+        minutes: '/1'
+      - trigger: state
+        entity_id:
+          - sensor.pond_control_pump_plan
+          - sensor.pond_control_uv_plan
+          - binary_sensor.pond_control_uv_filtration_ready
+          - sensor.nexus_running
+          - input_datetime.pond_control_nexus_start_hold_until
+          - sensor.nexus_alarm
+          - binary_sensor.pond_pond_filter_rpi
+          - switch.pond_mains
+          - switch.pond_double_switch_2_2_2_3
+          - sensor.pond_control_air_plan
+          - sensor.pond_control_waterfall_plan
+          - input_boolean.pond_control_live_pump
+          - input_boolean.pond_control_live_uv
+          - input_boolean.pond_control_live_air
+          - input_boolean.pond_control_live_fall
+    actions:
+      - if:
+          - condition: template
+            value_template: >-
+              {{ is_state('input_boolean.pond_control_live_uv', 'on')
+                and (true)
+                and has_value('switch.pond_double_switch_2_2_2_3') }}
+        then:
+          - variables:
+              plan: >-
+                {% set idle_states = ['false', 'off', 'idle', '0'] %}
+                {% if states('sensor.nexus_running') | lower not in idle_states
+                   or states('sensor.nexus_alarm') | lower not in idle_states
+                   or not is_state('binary_sensor.pond_pond_filter_rpi', 'on')
+                   or not is_state('switch.pond_mains', 'on') %}
+                  Off: Nexus cleaning, alarm or filtration status unavailable
+                {% elif as_timestamp(states('input_datetime.pond_control_nexus_start_hold_until'), 0) > as_timestamp(now()) %}
+                  Off: preparing for Nexus cleaning
+                {% elif not is_state('binary_sensor.pond_control_uv_filtration_ready', 'on') %}
+                  Off: waiting for normal filtration
+                {% else %}
+                  {{ states('sensor.pond_control_uv_plan') }}
+                {% endif %}
+          - if:
+              - condition: template
+                value_template: >-
+                  {{ plan.startswith('On:')
+                    and is_state('switch.pond_double_switch_2_2_2_3','off')
+                    or plan.startswith('Off:')
+                    and is_state('switch.pond_double_switch_2_2_2_3','on') }}
+            then:
+              - action: "{{ 'switch.turn_on' if plan.startswith('On:') else 'switch.turn_off' }}"
+                continue_on_error: true
+                target:
+                  entity_id: switch.pond_double_switch_2_2_2_3
+      - if:
+          - condition: template
+            value_template: >-
+              {{ is_state('input_boolean.pond_control_live_air', 'on')
+                and has_value('switch.pond_double_switch_2_2_3') }}
+        then:
+          - variables:
+              plan: "{{ states('sensor.pond_control_air_plan') }}"
+          - if:
+              - condition: template
+                value_template: >-
+                  {{ plan.startswith('On:')
+                    and is_state('switch.pond_double_switch_2_2_3','off')
+                    or plan.startswith('Off:')
+                    and is_state('switch.pond_double_switch_2_2_3','on') }}
+            then:
+              - action: "{{ 'switch.turn_on' if plan.startswith('On:') else 'switch.turn_off' }}"
+                continue_on_error: true
+                target:
+                  entity_id: switch.pond_double_switch_2_2_3
+      - if:
+          - condition: template
+            value_template: >-
+              {{ is_state('input_boolean.pond_control_live_fall', 'on')
+                and has_value('switch.pond_waterfall') }}
+        then:
+          - variables:
+              plan: "{{ states('sensor.pond_control_waterfall_plan') }}"
+          - if:
+              - condition: template
+                value_template: >-
+                  {{ plan.startswith('On:')
+                    and is_state('switch.pond_waterfall','off')
+                    or plan.startswith('Off:')
+                    and is_state('switch.pond_waterfall','on') }}
+            then:
+              - action: "{{ 'switch.turn_on' if plan.startswith('On:') else 'switch.turn_off' }}"
+                continue_on_error: true
+                target:
+                  entity_id: switch.pond_waterfall
+      - if:
+          - condition: state
+            entity_id: input_boolean.pond_control_live_pump
+            state: 'on'
+        then:
+          - variables:
+              speed_entity: "{{ states('input_text.pond_control_pump_speed') | trim }}"
+              profile: "{{ states('sensor.pond_control_pump_plan').split(' speed:', 1)[0] }}"
+              speed: >-
+                {% set key = {'Low':'pump_low','Normal':'pump_normal','Boost':'pump_boost'}.get(profile) %}
+                {{ states('input_number.pond_control_' ~ key) | float(none) if key else none }}
+          - if:
+              - condition: template
+                value_template: >-
+                  {{ speed is not none and speed_entity.startswith('number.') and has_value(speed_entity)
+                     and state_attr(speed_entity,'unit_of_measurement') == '%'
+                     and is_number(state_attr(speed_entity,'min')) and is_number(state_attr(speed_entity,'max'))
+                     and state_attr(speed_entity,'min') <= speed <= state_attr(speed_entity,'max')
+                     and states(speed_entity) | float(none) != speed }}
+            then:
+              - action: number.set_value
+                target:
+                  entity_id: "{{ speed_entity }}"
+                data:
+                  value: "{{ speed }}"
+
+      # All Home Assistant cleaning requests use the same UV shutoff.
+      - if:
+          - condition: trigger
+            id:
+              - nexus_scheduled_clean
+              - nexus_manual_clean
+          - condition: template
+            value_template: "{{ as_timestamp(states('input_datetime.pond_control_nexus_start_hold_until'), 0) <= as_timestamp(now()) }}"
+          - condition: template
+            value_template: >-
+              {% set idle = ['false', 'off', 'idle', '0'] %}
+              {{ is_state('binary_sensor.pond_pond_filter_rpi', 'on')
+                 and is_state('switch.pond_mains', 'on')
+                 and states('sensor.nexus_running') | lower in idle
+                 and states('sensor.nexus_alarm') | lower in idle }}
+          - condition: template
+            value_template: >-
+              {% set intervals = {'winter': 10, 'spring': 4, 'summer': 2, 'autumn': 4} %}
+              {% set days = intervals.get(states('sensor.season'), 7) %}
+              {% set last_run = as_datetime(states('sensor.nexus_last_run'), none)
+                 or as_datetime(states('input_datetime.last_action_run'), none) %}
+              {% set outside = states('sensor.pirateweather_temperature') | float(none) %}
+              {{ trigger.id == 'nexus_manual_clean'
+                 or (outside is not none and outside > 1
+                     and (last_run is none or (now().date() - last_run.date()).days >= days)) }}
+        then:
+          # Hold the UV off until the Pi has had time to report Nexus Running.
+          - action: input_datetime.set_datetime
+            target:
+              entity_id: input_datetime.pond_control_nexus_start_hold_until
+            data:
+              timestamp: "{{ as_timestamp(now()) + 60 }}"
+          - if:
+              - condition: template
+                value_template: "{{ not is_state('switch.pond_double_switch_2_2_2_3', 'off') }}"
+            then:
+              - action: switch.turn_off
+                target:
+                  entity_id: switch.pond_double_switch_2_2_2_3
+          - wait_template: "{{ is_state('switch.pond_double_switch_2_2_2_3', 'off') }}"
+            timeout: '00:00:20'
+            continue_on_timeout: false
+          - condition: template
+            value_template: >-
+              {% set idle = ['false', 'off', 'idle', '0'] %}
+              {{ (as_timestamp(states('input_datetime.pond_control_nexus_start_hold_until'), 0) > as_timestamp(now()))
+                 and is_state('binary_sensor.pond_pond_filter_rpi', 'on')
+                 and is_state('switch.pond_mains', 'on')
+                 and is_state('switch.pond_double_switch_2_2_2_3', 'off')
+                 and states('sensor.nexus_running') | lower in idle
+                 and states('sensor.nexus_alarm') | lower in idle }}
+          - action: rest_command.nexus_run
+            response_variable: nexus_start_response
+          - if:
+              - condition: template
+                value_template: "{{ 200 <= nexus_start_response.status | int(0) < 300 }}"
+            then:
+              - action: input_datetime.set_datetime
+                target:
+                  entity_id: input_datetime.last_action_run
+                data:
+                  datetime: "{{ now().isoformat() }}"
+
+
+# Commissioning defaults. Run manually only when resetting the initial settings.
+script:
+  pond_control_starting_settings:
+    alias: Pond Control - Set starting settings
+    mode: single
+    sequence:
+      - action: input_number.set_value
+        target:
+          entity_id: input_number.pond_control_pump_low
+        data:
+          value: 20
+      - action: input_number.set_value
+        target:
+          entity_id: input_number.pond_control_pump_normal
+        data:
+          value: 60
+      - action: input_number.set_value
+        target:
+          entity_id: input_number.pond_control_pump_boost
+        data:
+          value: 80
+      - action: input_number.set_value
+        target:
+          entity_id: input_number.pond_control_pump_cold
+        data:
+          value: 10
+      - action: input_number.set_value
+        target:
+          entity_id: input_number.pond_control_pump_warm
+        data:
+          value: 16
+      - action: input_number.set_value
+        target:
+          entity_id: input_number.pond_control_air_warm
+        data:
+          value: 22
+      - action: input_number.set_value
+        target:
+          entity_id: input_number.pond_control_air_pre_dawn
+        data:
+          value: 4
+      - action: input_number.set_value
+        target:
+          entity_id: input_number.pond_control_air_do_on
+        data:
+          value: 6
+      - action: input_number.set_value
+        target:
+          entity_id: input_number.pond_control_air_do_off
+        data:
+          value: 7
+      - action: input_number.set_value
+        target:
+          entity_id: input_number.pond_control_temp_age
+        data:
+          value: 60
+      - action: input_number.set_value
+        target:
+          entity_id: input_number.pond_control_uv_flow_age
+        data:
+          value: 10
+      - action: input_datetime.set_datetime
+        target:
+          entity_id: input_datetime.pond_control_pump_start
+        data:
+          time: '00:00:00'
+      - action: input_datetime.set_datetime
+        target:
+          entity_id: input_datetime.pond_control_pump_end
+        data:
+          time: '06:00:00'
+      - action: input_datetime.set_datetime
+        target:
+          entity_id: input_datetime.pond_control_uv_start
+        data:
+          time: '08:00:00'
+      - action: input_datetime.set_datetime
+        target:
+          entity_id: input_datetime.pond_control_uv_end
+        data:
+          time: '20:00:00'

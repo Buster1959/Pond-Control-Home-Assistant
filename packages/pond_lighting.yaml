@@ -1,0 +1,68 @@
+input_datetime:
+  pond_lights_morning_start:
+    name: Pond lights morning start
+    has_date: false
+    has_time: true
+  pond_lights_evening_end:
+    name: Pond lights evening end
+    has_date: false
+    has_time: true
+
+automation:
+  - id: '1754335162223'
+    alias: Pond - Lights On/Off
+    description: While someone is home, light the pond from morning start until sunrise
+      and from sunset until evening end. Manual changes last until the next event.
+    triggers:
+    - trigger: time
+      at: input_datetime.pond_lights_morning_start
+    - trigger: time
+      at: input_datetime.pond_lights_evening_end
+    - trigger: sun
+      event: sunrise
+    - trigger: sun
+      event: sunset
+    - trigger: state
+      entity_id: sun.sun
+      to:
+      - above_horizon
+      - below_horizon
+    - trigger: state
+      entity_id: zone.home
+      to:
+    - trigger: state
+      entity_id:
+      - input_datetime.pond_lights_morning_start
+      - input_datetime.pond_lights_evening_end
+      to:
+    - trigger: homeassistant
+      event: start
+    - trigger: state
+      entity_id: automation.pond_lights
+      to: 'on'
+    - trigger: state
+      entity_id: switch.pond_lights_unassigned
+      from:
+      - unavailable
+      - unknown
+    conditions: []
+    actions:
+    - if:
+      - condition: template
+        value_template: >-
+          {% set start = states('input_datetime.pond_lights_morning_start') %}
+          {% set finish = states('input_datetime.pond_lights_evening_end') %}
+          {{ states('zone.home') | int(0) > 0
+             and is_state('sun.sun', 'below_horizon')
+             and has_value('input_datetime.pond_lights_morning_start')
+             and has_value('input_datetime.pond_lights_evening_end')
+             and start <= now().strftime('%H:%M:%S') < finish }}
+      then:
+      - action: switch.turn_on
+        target:
+          entity_id: switch.pond_lights_unassigned
+      else:
+      - action: switch.turn_off
+        target:
+          entity_id: switch.pond_lights_unassigned
+    mode: restart

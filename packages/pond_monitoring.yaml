@@ -1,0 +1,74 @@
+counter:
+  pond_feeder:
+    name: Pond feeder
+    initial: 0
+
+automation:
+  - id: '1780781665039'
+    alias: Pond Auto Feeder
+    description: ''
+    triggers:
+    - trigger: state
+      entity_id:
+      - binary_sensor.pond_feeder_online
+      to: 'off'
+      id: feeder_off
+    - trigger: state
+      entity_id:
+      - binary_sensor.pond_feeder_online
+      to: 'off'
+      for:
+        hours: 2
+      id: feeder_off_2h
+    - trigger: state
+      entity_id:
+      - binary_sensor.pond_feeder_online
+      to: 'on'
+      id: feeder_on
+    conditions: []
+    actions:
+    - choose:
+      - conditions:
+        - condition: trigger
+          id: feeder_off
+        sequence:
+        - action: counter.increment
+          target:
+            entity_id: counter.pond_feeder
+      - conditions:
+        - condition: trigger
+          id: feeder_off_2h
+        sequence:
+        - action: notify.notify
+          data:
+            message: Auto Feeder Disconnected for over 2 hours
+            title: Auto Feeder Disconnected
+      - conditions:
+        - condition: trigger
+          id: feeder_on
+        sequence:
+        - action: counter.reset
+          target:
+            entity_id: counter.pond_feeder
+    mode: single
+  - id: '1780783086620'
+    alias: 'Pond RPi disconnected '
+    description: ''
+    triggers:
+    - trigger: state
+      entity_id:
+      - binary_sensor.pond_pond_filter_rpi
+      to:
+      - 'off'
+      for:
+        hours: 0
+        minutes: 15
+        seconds: 0
+    conditions: []
+    actions:
+    - action: notify.notify
+      metadata: {}
+      data:
+        message: 'Pond RPi disconnected '
+        title: Pond RPi disconnected
+    mode: single
